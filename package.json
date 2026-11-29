@@ -1,0 +1,12 @@
+{
+  "name": "keyboard-admin-backend",
+  "version": "1.0.0",
+  "description": "Backend serverless untuk update Gist",
+  "main": "api/generate-key.js",
+  "scripts": {
+    "build": "echo 'No build required'"
+  },
+  "dependencies": {
+    "node-fetch": "^2.6.7"
+  }
+}
