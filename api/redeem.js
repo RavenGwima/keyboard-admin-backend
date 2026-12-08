@@ -1,103 +1,56 @@
+import { readGistConfig, writeGistConfig } from "../lib/gist.js";
+
 export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
-  }
-
-  const { token, device_id } = req.body || {};
-  const cleanToken = (token || '').trim().toUpperCase();
-  const cleanDeviceId = (device_id || '').trim();
-
-  if (!cleanToken || !cleanDeviceId) {
-    return res.status(400).json({ ok: false, error: 'Token dan Device ID wajib diisi' });
-  }
-
-  const GIST_ID = 'e7aa1f4c4228b4168375bb6a180122b1';
-  const GITHUB_PAT = process.env.GITHUB_PAT;
-
-  if (!GITHUB_PAT) {
-    return res.status(500).json({ ok: false, error: 'GITHUB_PAT belum diatur di Vercel' });
+  if (req.method !== "POST") {
+    return res.status(405).json({ ok: false, error: "Method not allowed" });
   }
 
   try {
-    const gistRes = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-      headers: {
-        Authorization: `token ${GITHUB_PAT}`,
-        Accept: 'application/vnd.github.v3+json'
-      }
-    });
+    const body = typeof req.body === "string" ? JSON.parse(req.body) : (req.body || {});
+    const token = String(body.token || "").trim().toUpperCase();
+    const deviceId = String(body.device_id || "").trim();
 
-    if (!gistRes.ok) {
-      return res.status(500).json({ ok: false, error: 'Gagal membaca database Gist' });
+    if (!token || !deviceId) {
+      return res.status(400).json({ ok: false, error: "Token dan Device ID wajib diisi." });
     }
 
-    const gistData = await gistRes.json();
-    const filename = Object.keys(gistData.files)[0];
-    const rawContent = gistData.files[filename].content.trim();
+    const config = await readGistConfig();
+    const tokenData = config.tokens?.[token];
 
-    const isBase64 = !rawContent.startsWith('{');
-    const jsonStr = isBase64
-      ? Buffer.from(rawContent, 'base64').toString('utf-8')
-      : rawContent;
-
-    const config = JSON.parse(jsonStr);
-    const tokensMap = config.tokens || {};
-
-    // 1. Cek apakah token terdaftar
-    if (!tokensMap[cleanToken]) {
-      return res.status(404).json({ ok: false, error: 'Token tidak valid atau tidak ditemukan' });
+    if (!tokenData) {
+      return res.status(404).json({ ok: false, error: "Token tidak ditemukan atau salah." });
     }
 
-    const tokenData = tokensMap[cleanToken];
-
-    // 2. Cek apakah sudah dipakai oleh perangkat lain
-    if (tokenData.used_by && tokenData.used_by !== cleanDeviceId) {
+    if (tokenData.used_by && tokenData.used_by !== deviceId) {
       return res.status(403).json({
         ok: false,
-        error: 'Token ini sudah digunakan dan terkunci di perangkat lain!'
+        error: "Token ini sudah dipakai di perangkat lain! Hubungi admin untuk reset device."
       });
     }
 
-    // 3. Hitung masa berlaku & kunci ke device_id ini
     const now = Date.now();
-    const days = Number(tokenData.days) || 30;
-    const expiresAt = tokenData.role === 'ADMIN' ? null : now + days * 24 * 60 * 60 * 1000;
+    const days = Number(tokenData.days || 30);
+    const expiresAt = tokenData.expires_at || (tokenData.role === "ADMIN" ? null : now + days * 24 * 60 * 60 * 1000);
 
-    tokenData.used_by = cleanDeviceId;
-    tokenData.redeemed_at = tokenData.redeemed_at || now;
+    tokenData.used_by = deviceId;
+    tokenData.expires_at = expiresAt;
+    tokenData.redeemed_at = now;
 
-    if (!config.devices) config.devices = {};
-    config.devices[cleanDeviceId] = {
+    config.devices[deviceId] = {
       role: tokenData.role,
       expires_at: expiresAt,
-      token_used: cleanToken
+      token
     };
 
-    // 4. Simpan perubahan ke Gist
-    const updatedJsonStr = JSON.stringify(config, null, 2);
-    const finalContent = isBase64
-      ? Buffer.from(updatedJsonStr, 'utf-8').toString('base64')
-      : updatedJsonStr;
-
-    const patchRes = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `token ${GITHUB_PAT}`,
-        Accept: 'application/vnd.github.v3+json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        files: {
-          [filename]: { content: finalContent }
-        }
-      })
-    });
-
-    if (!patchRes.ok) {
-      return res.status(500).json({ ok: false, error: 'Gagal menyimpan aktivasi ke server' });
+    if (tokenData.role === "GMAIL_STORER" && config.device_usage[deviceId]) {
+      config.device_usage[deviceId].used_gmail_pool = 0;
     }
+
+    await writeGistConfig(config);
 
     return res.status(200).json({
       ok: true,
+      server_time: now,
       role: tokenData.role,
       expires_at: expiresAt
     });
