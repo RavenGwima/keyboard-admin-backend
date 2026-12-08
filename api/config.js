@@ -1,68 +1,55 @@
+import { readGistConfig, writeGistConfig, normalizeDeviceUsage, getWibTodayKey } from "../lib/gist.js";
+
 export default async function handler(req, res) {
-  if (req.method !== 'GET') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
-  }
-
-  const deviceId = (req.query?.device || '').trim();
-  const GIST_ID = 'e7aa1f4c4228b4168375bb6a180122b1';
-  const GITHUB_PAT = process.env.GITHUB_PAT;
-
-  if (!GITHUB_PAT) {
-    return res.status(500).json({ ok: false, error: 'GITHUB_PAT belum diatur di Vercel' });
+  if (req.method !== "GET") {
+    return res.status(405).json({ ok: false, error: "Method not allowed" });
   }
 
   try {
-    const gistRes = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-      headers: {
-        Authorization: `token ${GITHUB_PAT}`,
-        Accept: 'application/vnd.github.v3+json'
-      }
-    });
-
-    if (!gistRes.ok) {
-      return res.status(500).json({ ok: false, error: 'Gagal mengambil konfigurasi dari Gist' });
-    }
-
-    const gistData = await gistRes.json();
-    const filename = Object.keys(gistData.files)[0];
-    const rawContent = gistData.files[filename].content.trim();
-
-    const isBase64 = !rawContent.startsWith('{');
-    const jsonStr = isBase64
-      ? Buffer.from(rawContent, 'base64').toString('utf-8')
-      : rawContent;
-
-    const config = JSON.parse(jsonStr);
-
-    // Tentukan role perangkat
-    let role = 'NONE';
-    let expiresAt = null;
+    const deviceId = String(req.query.device || "").trim();
+    const dayKey = String(req.query.day || getWibTodayKey()).trim();
+    const config = await readGistConfig();
     const now = Date.now();
 
-    const devicesMap = config.devices || {};
-    const ownerDevicesStr = config.owner_devices || '';
+    let role = "NONE";
+    let expiresAt = null;
 
-    if (deviceId && ownerDevicesStr.includes(deviceId)) {
-      role = 'ADMIN';
-    } else if (deviceId && devicesMap[deviceId]) {
-      const devInfo = devicesMap[deviceId];
-      if (devInfo.role === 'ADMIN') {
-        role = 'ADMIN';
-      } else if (devInfo.expires_at && now > devInfo.expires_at) {
-        role = 'NONE'; // Sudah kedaluwarsa
-      } else {
-        role = devInfo.role || 'NONE';
+    if (deviceId && config.devices[deviceId]) {
+      const devInfo = config.devices[deviceId];
+      if (!devInfo.expires_at || devInfo.expires_at > now) {
+        role = devInfo.role || "NONE";
         expiresAt = devInfo.expires_at || null;
+      }
+    }
+
+    let usage = {
+      free_cycle_start: now,
+      used_free_cycle: 0,
+      used_today: 0,
+      used_gmail_pool: 0
+    };
+
+    if (deviceId && deviceId !== "unknown_device") {
+      const beforeJson = JSON.stringify(config.device_usage[deviceId] || {});
+      usage = normalizeDeviceUsage(config, deviceId, dayKey);
+      const afterJson = JSON.stringify(usage);
+      if (beforeJson !== afterJson) {
+        await writeGistConfig(config);
       }
     }
 
     return res.status(200).json({
       ok: true,
-      api_base: config.api_base || 'https://router.bangunweb.com/v1',
-      api_key: config.api_key || '',
+      server_time: now,
+      api_base: config.api_base || "https://router.bangunweb.com/v1",
+      api_key: config.api_key || "",
       daily_token_limit: config.daily_token_limit || 5000,
-      role: role,
-      expires_at: expiresAt
+      role,
+      expires_at: expiresAt,
+      free_cycle_start: usage.free_cycle_start,
+      used_free_cycle: usage.used_free_cycle,
+      used_today: usage.used_today,
+      used_gmail_pool: usage.used_gmail_pool
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
